@@ -4,7 +4,14 @@ import (
 	"github.com/trufflesecurity/trufflehog/v3/pkg/sources"
 )
 
-const SourceUnitKindWorkspace sources.SourceUnitKind = "workspace"
+const (
+	SourceUnitKindWorkspace   sources.SourceUnitKind = "workspace"
+	SourceUnitKindVariableSet sources.SourceUnitKind = "variable_set"
+
+	// variableSetIDPrefix starts every variable set ID. It tells a bare
+	// variable set unit apart from a workspace when unmarshalling.
+	variableSetIDPrefix = "varset-"
+)
 
 // Workspace is the source unit the Terraform Cloud source enumerates. Its ID
 // is the workspace ID (ws-...), which is stable across renames.
@@ -27,6 +34,29 @@ func (w Workspace) Display() string {
 		return w.ID
 	}
 	return w.Organization + "/" + w.Name
+}
+
+// VariableSet is the source unit for an organization's variable set. Sets
+// can apply to many workspaces, so each is scanned once on its own.
+type VariableSet struct {
+	ID           string `json:"id"`
+	Name         string `json:"name,omitempty"`
+	Organization string `json:"organization,omitempty"`
+}
+
+var _ sources.SourceUnit = VariableSet{}
+
+func (v VariableSet) SourceUnitID() (string, sources.SourceUnitKind) {
+	return v.ID, SourceUnitKindVariableSet
+}
+
+// Display returns organization/set name, or the ID when the unit was rebuilt
+// from its ID alone.
+func (v VariableSet) Display() string {
+	if v.Name == "" || v.Organization == "" {
+		return v.ID
+	}
+	return v.Organization + "/" + v.Name
 }
 
 // unitEnvelope is the JSON shape a host application persists for an

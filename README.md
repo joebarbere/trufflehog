@@ -328,7 +328,7 @@ trufflehog jenkins --url https://jenkins.example.com --username admin --password
 trufflehog terraformcloud --token=$TFE_TOKEN --org=my-org
 ```
 
-Add `--all-state-versions` to scan every past state version, not only the current one. See [the source README](pkg/sources/terraformcloud/README.md) for token scopes and Terraform Enterprise.
+Add `--all-state-versions` to scan every past state version, not only the current one, and `--include-variables` to also scan non-sensitive workspace variables and variable sets. See [the source README](pkg/sources/terraformcloud/README.md) for token scopes and Terraform Enterprise.
 
 ## 16: Scan an Elasticsearch server
 

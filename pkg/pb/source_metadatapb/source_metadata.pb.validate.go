@@ -2643,6 +2643,14 @@ func (m *TerraformCloud) validate(all bool) error {
 
 	// no validation rules for Link
 
+	// no validation rules for VariableKey
+
+	// no validation rules for VariableCategory
+
+	// no validation rules for VariableSet
+
+	// no validation rules for VariableSetId
+
 	if len(errors) > 0 {
 		return TerraformCloudMultiError(errors)
 	}

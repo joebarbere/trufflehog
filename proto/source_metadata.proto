@@ -243,6 +243,13 @@ message TerraformCloud {
   string run_id = 6;
   string created_at = 7;
   string link = 8;
+  // Set when the finding is in a variable rather than in state.
+  string variable_key = 9;
+  // "terraform" or "env".
+  string variable_category = 10;
+  // Set when the variable belongs to a variable set rather than a workspace.
+  string variable_set = 11;
+  string variable_set_id = 12;
 }
 
 message Teams {

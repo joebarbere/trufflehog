@@ -234,6 +234,7 @@ var (
 	terraformCloudIncludeWorkspaces = terraformCloudScan.Flag("include-workspaces", "Only scan workspaces whose name matches this glob pattern. You can repeat this flag.").Strings()
 	terraformCloudExcludeWorkspaces = terraformCloudScan.Flag("exclude-workspaces", "Skip workspaces whose name matches this glob pattern. You can repeat this flag.").Strings()
 	terraformCloudAllStateVersions  = terraformCloudScan.Flag("all-state-versions", "Scan every state version of each workspace, not only the current one. Older versions can hold secrets that have since been removed from the current state.").Bool()
+	terraformCloudIncludeVariables  = terraformCloudScan.Flag("include-variables", "Also scan workspace variables and variable sets. Sensitive variable values cannot be read through the API, so only non-sensitive ones are scanned.").Bool()
 
 	// Postman is hidden for now until we get more feedback from the community.
 	postmanScan  = cli.Command("postman", "Scan Postman")
@@ -1142,6 +1143,7 @@ func runSingleScan(ctx context.Context, cmd string, cfg engine.Config) (metrics,
 			IncludeWorkspaces: *terraformCloudIncludeWorkspaces,
 			ExcludeWorkspaces: *terraformCloudExcludeWorkspaces,
 			AllStateVersions:  *terraformCloudAllStateVersions,
+			IncludeVariables:  *terraformCloudIncludeVariables,
 		}
 		if ref, err := eng.ScanTerraformCloud(ctx, cfg); err != nil {
 			return scanMetrics, fmt.Errorf("failed to scan Terraform Cloud: %v", err)

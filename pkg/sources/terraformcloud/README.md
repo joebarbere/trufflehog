@@ -6,6 +6,8 @@ The Terraform Cloud source scans Terraform state stored in HCP Terraform (former
 
 By default the source scans the **current** state version of every workspace it can see. With `--all-state-versions` it scans each workspace's full state history. Older versions can still hold secrets that have since been removed from or rotated out of the current state.
 
+With `--include-variables` it also scans workspace variables and variable sets. See [Variables](#variables) for what that can and cannot find.
+
 ## What it finds
 
 Not every state holds secrets: that depends on the resources a workspace manages. TruffleHog finds credentials that have a recognizable format, and verification shows which of them still work:
@@ -28,6 +30,9 @@ trufflehog terraformcloud --org=acme --include-workspaces='prod-*' --exclude-wor
 # Full state history
 trufflehog terraformcloud --org=acme --all-state-versions
 
+# Also scan workspace variables and variable sets
+trufflehog terraformcloud --org=acme --include-variables
+
 # Terraform Enterprise
 trufflehog terraformcloud --endpoint=https://tfe.example.com --org=acme
 ```
@@ -40,6 +45,7 @@ trufflehog terraformcloud --endpoint=https://tfe.example.com --org=acme
 | `--include-workspaces` | Only scan workspaces whose name matches this glob. Repeatable. |
 | `--exclude-workspaces` | Skip workspaces whose name matches this glob. Repeatable. |
 | `--all-state-versions` | Scan every state version, not only the current one. |
+| `--include-variables` | Also scan workspace variables and variable sets. |
 
 The source can also be configured in a `--config` file with the type `SOURCE_TYPE_TERRAFORM_CLOUD`.
 
@@ -62,6 +68,8 @@ The token needs the **read state versions** permission (or higher) on each works
 
 Workspaces without state, and state versions that are still pending or whose data was deleted, are skipped. Download URLs are signed. The API token is only sent along with a download to the endpoint's own host, or for HCP Terraform to `archivist.terraform.io`, and never over a redirect from HTTPS to HTTP. A state download larger than 512 MiB is reported as an error, not scanned.
 
+With `--include-variables`, each workspace's variables (`GET /api/v2/workspaces/:id/vars`) are scanned along with its state. Each variable set is its own source unit (`GET /api/v2/organizations/:org/varsets`, then `GET /api/v2/varsets/:id/relationships/vars`), so a set shared by many workspaces is scanned once.
+
 Requests that are rate limited (HTTP 429) are retried after the `X-RateLimit-Reset` interval the API returns.
 
 ## Metadata
@@ -75,9 +83,18 @@ Each finding carries:
 | `state_version_id` / `serial` | The state version scanned and its serial |
 | `run_id` | The run that created the state version, if any |
 | `created_at` | When the state version was created |
-| `link` | The state version's page in the UI |
+| `link` | The state version's, workspace variables' or variable set's page in the UI |
+| `variable_key` / `variable_category` | For a variable: its key, and `terraform` or `env` |
+| `variable_set` / `variable_set_id` | For a variable in a variable set: the set's name and ID |
+
+## Variables
+
+The API never returns the value of a variable marked **sensitive**, so those cannot be scanned. The source skips them and counts them in its debug logs. What it does find is secrets stored as non-sensitive variables, such as an `AWS_SECRET_ACCESS_KEY` environment variable without the sensitive box ticked.
+
+Each variable is scanned as `key=value`, so detectors that look for a keyword near the secret can match.
+
+Variable sets are not filtered by `--include-workspaces` or `--exclude-workspaces`. A set belongs to the organization and can apply to any number of workspaces, including none, so every set in each scanned organization is scanned.
 
 ## Not scanned yet
 
-- Workspace variables and variable sets. Sensitive variables are write-only in the API, but non-sensitive ones can still hold secrets.
 - Run plan and apply logs.

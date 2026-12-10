@@ -66,3 +66,23 @@ func (s stateVersion) runID() string {
 	}
 	return s.Relationships.Run.Data.ID
 }
+
+type variableSet struct {
+	ID         string `json:"id"`
+	Attributes struct {
+		Name string `json:"name"`
+	} `json:"attributes"`
+	Relationships struct {
+		Organization relationshipData `json:"organization"`
+	} `json:"relationships"`
+}
+
+type variable struct {
+	ID         string `json:"id"`
+	Attributes struct {
+		Key       string `json:"key"`
+		Value     string `json:"value"` // empty for sensitive variables
+		Sensitive bool   `json:"sensitive"`
+		Category  string `json:"category"`
+	} `json:"attributes"`
+}

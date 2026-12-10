@@ -21,6 +21,7 @@ type TerraformCloudConfig struct {
 	IncludeWorkspaces []string
 	ExcludeWorkspaces []string
 	AllStateVersions  bool
+	IncludeVariables  bool
 }
 
 // ScanTerraformCloud scans the state files of HCP Terraform workspaces.
@@ -32,6 +33,7 @@ func (e *Engine) ScanTerraformCloud(ctx context.Context, cfg TerraformCloudConfi
 		IncludeWorkspaces: cfg.IncludeWorkspaces,
 		ExcludeWorkspaces: cfg.ExcludeWorkspaces,
 		AllStateVersions:  cfg.AllStateVersions,
+		IncludeVariables:  cfg.IncludeVariables,
 	}
 
 	var conn anypb.Any
