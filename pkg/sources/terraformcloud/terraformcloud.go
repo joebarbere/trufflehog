@@ -54,6 +54,7 @@ type Source struct {
 	includeWorkspace []string
 	excludeWorkspace []string
 	allStateVersions bool
+	includeVariables bool
 	client           *http.Client
 	sources.Progress
 }
@@ -116,6 +117,7 @@ func (s *Source) Init(ctx context.Context, name string, jobID sources.JobID, sou
 	s.includeWorkspace = conn.GetIncludeWorkspaces()
 	s.excludeWorkspace = conn.GetExcludeWorkspaces()
 	s.allStateVersions = conn.GetAllStateVersions()
+	s.includeVariables = conn.GetIncludeVariables()
 
 	s.client = newHTTPClient()
 
@@ -125,6 +127,7 @@ func (s *Source) Init(ctx context.Context, name string, jobID sources.JobID, sou
 		"include_workspaces", len(s.includeWorkspace),
 		"exclude_workspaces", len(s.excludeWorkspace),
 		"all_state_versions", s.allStateVersions,
+		"include_variables", s.includeVariables,
 		"concurrency", s.concurrency)
 
 	return nil
@@ -182,8 +185,9 @@ func (s *Source) shouldScan(name string) bool {
 }
 
 // Enumerate implements the SourceUnitEnumerator interface. It reports one unit
-// per workspace. An organization that cannot be listed is reported to the
-// UnitReporter and the rest of the enumeration continues.
+// per workspace and, when variables are included, one per variable set. An
+// organization that cannot be listed is reported to the UnitReporter and the
+// rest of the enumeration continues.
 func (s *Source) Enumerate(ctx context.Context, reporter sources.UnitReporter) error {
 	orgs := s.organizations
 	if len(orgs) == 0 {
@@ -230,18 +234,57 @@ func (s *Source) Enumerate(ctx context.Context, reporter sources.UnitReporter) e
 				return err
 			}
 		}
+
+		if s.includeVariables {
+			if err := s.enumerateVariableSets(ctx, org, reporter); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
-// ChunkUnit implements the SourceUnitChunker interface. It scans the state of
-// a single workspace, reporting any failure against that workspace so the rest
-// of the scan carries on.
+// enumerateVariableSets reports one unit per variable set of the organization.
+// Sets are not filtered by the workspace patterns: a set can apply to any
+// number of workspaces, including none.
+func (s *Source) enumerateVariableSets(ctx context.Context, org string, reporter sources.UnitReporter) error {
+	var found int
+	err := forEachPage(ctx, s, "organizations/"+org+"/varsets", nil, func(page []variableSet) (bool, error) {
+		for _, vs := range page {
+			found++
+			if err := reporter.UnitOk(ctx, VariableSet{ID: vs.ID, Name: vs.Attributes.Name, Organization: org}); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+	ctx.Logger().V(1).Info("listed variable sets", "count", found)
+	if err != nil {
+		if common.IsDone(ctx) {
+			return ctx.Err()
+		}
+		return reporter.UnitErr(ctx, fmt.Errorf("failed to list variable sets of organization %q: %w", org, err))
+	}
+	return nil
+}
+
+// ChunkUnit implements the SourceUnitChunker interface. It scans a single
+// workspace or variable set, reporting any failure against that unit so the
+// rest of the scan carries on.
 func (s *Source) ChunkUnit(ctx context.Context, unit sources.SourceUnit, reporter sources.ChunkReporter) error {
-	ws, ok := unit.(Workspace)
-	if !ok {
+	switch unit := unit.(type) {
+	case Workspace:
+		return s.chunkWorkspace(ctx, unit, reporter)
+	case VariableSet:
+		return s.chunkVariableSet(ctx, unit, reporter)
+	default:
 		return fmt.Errorf("unsupported unit type: %T", unit)
 	}
+}
+
+// chunkWorkspace scans a workspace's state and, when variables are included,
+// its variables.
+func (s *Source) chunkWorkspace(ctx context.Context, ws Workspace, reporter sources.ChunkReporter) error {
 	ctx = context.WithValues(ctx, "workspace_id", ws.ID)
 
 	// A unit rebuilt from its ID alone has no name or organization, which
@@ -255,6 +298,18 @@ func (s *Source) ChunkUnit(ctx context.Context, unit sources.SourceUnit, reporte
 	}
 	ctx = context.WithValues(ctx, "organization", ws.Organization, "workspace", ws.Name)
 
+	if err := s.chunkState(ctx, ws, reporter); err != nil {
+		return err
+	}
+	if s.includeVariables {
+		return s.chunkWorkspaceVariables(ctx, ws, reporter)
+	}
+	return nil
+}
+
+// chunkState scans the workspace's current state version, or every version
+// when allStateVersions is set.
+func (s *Source) chunkState(ctx context.Context, ws Workspace, reporter sources.ChunkReporter) error {
 	if !s.allStateVersions {
 		var resp single[stateVersion]
 		err := s.getJSON(ctx, "workspaces/"+ws.ID+"/current-state-version", nil, &resp)
@@ -377,15 +432,15 @@ func (s *Source) stateLink(ws Workspace, stateVersionID string) string {
 // scanned, and any enumeration failure, such as an invalid token, is then
 // returned so the scan is not mistaken for a complete one.
 func (s *Source) Chunks(ctx context.Context, chunksChan chan *sources.Chunk, _ ...sources.ChunkingTarget) error {
-	var units []Workspace
+	var units []sources.SourceUnit
 	var enumErrs []error
 	collector := sources.VisitorReporter{
 		VisitUnit: func(_ context.Context, unit sources.SourceUnit) error {
-			units = append(units, unit.(Workspace))
+			units = append(units, unit)
 			return nil
 		},
 		VisitErr: func(ctx context.Context, err error) error {
-			ctx.Logger().Error(err, "failed to enumerate workspaces")
+			ctx.Logger().Error(err, "failed to enumerate units")
 			enumErrs = append(enumErrs, err)
 			return nil
 		},
@@ -393,7 +448,7 @@ func (s *Source) Chunks(ctx context.Context, chunksChan chan *sources.Chunk, _ .
 	if err := s.Enumerate(ctx, collector); err != nil {
 		return err
 	}
-	ctx.Logger().V(1).Info("enumerated workspaces", "count", len(units))
+	ctx.Logger().V(1).Info("enumerated units", "count", len(units))
 
 	reporter := sources.ChanReporter{Ch: chunksChan}
 	var scanned atomic.Int64
@@ -408,7 +463,7 @@ func (s *Source) Chunks(ctx context.Context, chunksChan chan *sources.Chunk, _ .
 				return err
 			}
 			n := scanned.Add(1)
-			s.SetProgressComplete(int(n), len(units), fmt.Sprintf("Scanned workspace %s", unit.Display()), "")
+			s.SetProgressComplete(int(n), len(units), fmt.Sprintf("Scanned %s", unit.Display()), "")
 			return nil
 		})
 	}
@@ -423,7 +478,7 @@ func (s *Source) Chunks(ctx context.Context, chunksChan chan *sources.Chunk, _ .
 
 	s.SetProgressComplete(len(units), len(units), fmt.Sprintf("Done scanning source %s", s.name), "")
 	if len(enumErrs) > 0 {
-		return fmt.Errorf("failed to enumerate some workspaces: %w", errors.Join(enumErrs...))
+		return fmt.Errorf("failed to enumerate some workspaces or variable sets: %w", errors.Join(enumErrs...))
 	}
 	return nil
 }
@@ -431,29 +486,43 @@ func (s *Source) Chunks(ctx context.Context, chunksChan chan *sources.Chunk, _ .
 // UnmarshalSourceUnit implements the SourceUnitUnmarshaller interface. It
 // accepts the persisted envelope carrying unit_data (round-trips the unit
 // exactly), the envelope without unit_data (rebuilt from id), and a bare
-// Workspace.
+// Workspace or VariableSet, told apart by the varset- prefix of set IDs.
 func (s *Source) UnmarshalSourceUnit(data []byte) (sources.SourceUnit, error) {
 	var envelope unitEnvelope
-	if err := json.Unmarshal(data, &envelope); err == nil && envelope.Kind == string(SourceUnitKindWorkspace) {
+	if err := json.Unmarshal(data, &envelope); err == nil &&
+		(envelope.Kind == string(SourceUnitKindWorkspace) || envelope.Kind == string(SourceUnitKindVariableSet)) {
+		kind := sources.SourceUnitKind(envelope.Kind)
 		if envelope.UnitData != "" {
 			if decoded, err := base64.StdEncoding.DecodeString(envelope.UnitData); err == nil {
 				var unit Workspace
 				if json.Unmarshal(decoded, &unit) == nil && unit.ID != "" {
-					return unit, nil
+					return newUnit(kind, unit), nil
 				}
 			}
 		}
 		if envelope.ID != "" {
-			return Workspace{ID: envelope.ID}, nil
+			return newUnit(kind, Workspace{ID: envelope.ID}), nil
 		}
 	}
 
+	// Workspace and VariableSet share their JSON shape.
 	var unit Workspace
 	if err := json.Unmarshal(data, &unit); err != nil {
 		return nil, err
 	}
 	if unit.ID == "" {
-		return nil, errors.New("not a Terraform Cloud workspace unit")
+		return nil, errors.New("not a Terraform Cloud unit")
 	}
-	return unit, nil
+	kind := SourceUnitKindWorkspace
+	if strings.HasPrefix(unit.ID, variableSetIDPrefix) {
+		kind = SourceUnitKindVariableSet
+	}
+	return newUnit(kind, unit), nil
+}
+
+func newUnit(kind sources.SourceUnitKind, fields Workspace) sources.SourceUnit {
+	if kind == SourceUnitKindVariableSet {
+		return VariableSet(fields)
+	}
+	return fields
 }

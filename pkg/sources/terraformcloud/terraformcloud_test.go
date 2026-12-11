@@ -122,6 +122,34 @@ func (f *fakeTFC) serve(w http.ResponseWriter, r *http.Request) {
 			// A pending version has no download URL and is skipped.
 			map[string]any{"id": "sv-pending", "attributes": map[string]any{"serial": 3, "status": "pending"}},
 		}, 0)
+	case "/api/v2/workspaces/ws-prod/vars":
+		writeJSON(w, map[string]any{"data": []any{
+			variableJSON("var-1", "AWS_SECRET_ACCESS_KEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "env", false),
+			variableJSON("var-2", "db_password", "", "terraform", true),
+			variableJSON("var-3", "region", "us-east-1", "terraform", false),
+			variableJSON("var-4", "empty", "", "terraform", false),
+		}})
+	case "/api/v2/workspaces/ws-empty/vars":
+		writeJSON(w, map[string]any{"data": []any{
+			variableJSON("var-5", "token", "only-in-variables", "env", false),
+		}})
+	case "/api/v2/organizations/acme/varsets":
+		writePage(w, []any{
+			map[string]any{"id": "varset-shared", "attributes": map[string]any{"name": "shared-creds"}},
+		}, 0)
+	case "/api/v2/organizations/globex/varsets":
+		w.WriteHeader(http.StatusForbidden)
+	case "/api/v2/varsets/varset-shared":
+		writeJSON(w, map[string]any{"data": map[string]any{
+			"id":            "varset-shared",
+			"attributes":    map[string]any{"name": "shared-creds"},
+			"relationships": map[string]any{"organization": map[string]any{"data": map[string]any{"id": "acme"}}},
+		}})
+	case "/api/v2/varsets/varset-shared/relationships/vars":
+		writeJSON(w, map[string]any{"data": []any{
+			variableJSON("var-6", "GITHUB_TOKEN", "ghp_notarealtoken", "env", false),
+			variableJSON("var-7", "hidden", "", "env", true),
+		}})
 	default:
 		// Covers ws-empty's current-state-version: a workspace without state.
 		w.WriteHeader(http.StatusNotFound)
@@ -155,6 +183,17 @@ func (f *fakeTFC) stateVersionJSON(id string, serial int, runID string) map[stri
 		sv["relationships"] = map[string]any{"run": map[string]any{"data": map[string]any{"id": runID, "type": "runs"}}}
 	}
 	return sv
+}
+
+func variableJSON(id, key, value, category string, sensitive bool) map[string]any {
+	attrs := map[string]any{"key": key, "category": category, "sensitive": sensitive, "hcl": false}
+	if sensitive {
+		// The API returns null for sensitive values.
+		attrs["value"] = nil
+	} else {
+		attrs["value"] = value
+	}
+	return map[string]any{"id": id, "type": "vars", "attributes": attrs}
 }
 
 func workspaceJSON(id, name, org string) map[string]any {
@@ -577,4 +616,134 @@ func TestChunks_EnumerationFailureIsReturned(t *testing.T) {
 		// The organization that could be listed is still scanned.
 		assert.Len(t, chunksCh, 2)
 	})
+}
+
+func TestEnumerate_VariableSets(t *testing.T) {
+	f := newFakeTFC(t)
+	s := newTestSource(t, &sourcespb.TerraformCloud{Endpoint: f.server.URL, IncludeVariables: true})
+
+	var reporter sourcestest.TestReporter
+	require.NoError(t, s.Enumerate(context.Background(), &reporter))
+
+	assert.Equal(t, []string{"varset-shared", "ws-dev", "ws-empty", "ws-globex", "ws-prod"}, unitIDs(reporter.Units))
+	for _, u := range reporter.Units {
+		if id, kind := u.SourceUnitID(); id == "varset-shared" {
+			assert.Equal(t, SourceUnitKindVariableSet, kind)
+			assert.Equal(t, "acme/shared-creds", u.Display())
+		}
+	}
+	require.Len(t, reporter.UnitErrs, 1, "an unreadable variable set listing is reported and enumeration continues")
+	assert.Contains(t, reporter.UnitErrs[0].Error(), "variable sets of organization \"globex\"")
+}
+
+func TestEnumerate_NoVariableSetsByDefault(t *testing.T) {
+	f := newFakeTFC(t)
+	s := newTestSource(t, &sourcespb.TerraformCloud{Endpoint: f.server.URL})
+
+	var reporter sourcestest.TestReporter
+	require.NoError(t, s.Enumerate(context.Background(), &reporter))
+	assert.NotContains(t, unitIDs(reporter.Units), "varset-shared")
+	assert.Empty(t, reporter.UnitErrs)
+}
+
+func TestChunkUnit_WorkspaceVariables(t *testing.T) {
+	f := newFakeTFC(t)
+	s := newTestSource(t, &sourcespb.TerraformCloud{Endpoint: f.server.URL, IncludeVariables: true})
+	ctx := context.Background()
+
+	var reporter sourcestest.TestReporter
+	require.NoError(t, s.ChunkUnit(ctx, Workspace{ID: "ws-prod", Name: "prod-network", Organization: "acme"}, &reporter))
+	assert.Empty(t, reporter.ChunkErrs)
+
+	byKey := map[string]sources.Chunk{}
+	var stateChunks int
+	for _, c := range reporter.Chunks {
+		meta := c.SourceMetadata.GetTerraformCloud()
+		if meta.GetVariableKey() == "" {
+			stateChunks++
+			continue
+		}
+		byKey[meta.GetVariableKey()] = c
+	}
+	assert.Equal(t, 1, stateChunks, "state is still scanned")
+	assert.ElementsMatch(t, []string{"AWS_SECRET_ACCESS_KEY", "region"}, mapKeys(byKey),
+		"sensitive and empty variables are skipped")
+
+	c := byKey["AWS_SECRET_ACCESS_KEY"]
+	assert.Equal(t, "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n", string(c.Data))
+	meta := c.SourceMetadata.GetTerraformCloud()
+	assert.Equal(t, "env", meta.GetVariableCategory())
+	assert.Equal(t, "acme", meta.GetOrganization())
+	assert.Equal(t, "prod-network", meta.GetWorkspace())
+	assert.Equal(t, "ws-prod", meta.GetWorkspaceId())
+	assert.Empty(t, meta.GetStateVersionId())
+	assert.Equal(t, f.server.URL+"/app/acme/workspaces/prod-network/variables", meta.GetLink())
+
+	// A workspace without state still has its variables scanned.
+	reporter = sourcestest.TestReporter{}
+	require.NoError(t, s.ChunkUnit(ctx, Workspace{ID: "ws-empty", Name: "empty", Organization: "acme"}, &reporter))
+	require.Len(t, reporter.Chunks, 1)
+	assert.Equal(t, "token=only-in-variables\n", string(reporter.Chunks[0].Data))
+}
+
+func TestChunkUnit_NoVariablesByDefault(t *testing.T) {
+	f := newFakeTFC(t)
+	s := newTestSource(t, &sourcespb.TerraformCloud{Endpoint: f.server.URL})
+
+	var reporter sourcestest.TestReporter
+	require.NoError(t, s.ChunkUnit(context.Background(), Workspace{ID: "ws-prod", Name: "prod-network", Organization: "acme"}, &reporter))
+	require.Len(t, reporter.Chunks, 1)
+	assert.NotContains(t, f.requests, "/api/v2/workspaces/ws-prod/vars")
+}
+
+func TestChunkUnit_VariableSet(t *testing.T) {
+	f := newFakeTFC(t)
+	s := newTestSource(t, &sourcespb.TerraformCloud{Endpoint: f.server.URL, IncludeVariables: true})
+
+	var reporter sourcestest.TestReporter
+	// A unit rebuilt from its ID alone is resolved through the API.
+	require.NoError(t, s.ChunkUnit(context.Background(), VariableSet{ID: "varset-shared"}, &reporter))
+	assert.Empty(t, reporter.ChunkErrs)
+	require.Len(t, reporter.Chunks, 1, "the sensitive variable is skipped")
+
+	c := reporter.Chunks[0]
+	assert.Equal(t, "GITHUB_TOKEN=ghp_notarealtoken\n", string(c.Data))
+	meta := c.SourceMetadata.GetTerraformCloud()
+	assert.Equal(t, "acme", meta.GetOrganization())
+	assert.Equal(t, "shared-creds", meta.GetVariableSet())
+	assert.Equal(t, "varset-shared", meta.GetVariableSetId())
+	assert.Equal(t, "GITHUB_TOKEN", meta.GetVariableKey())
+	assert.Empty(t, meta.GetWorkspace())
+	assert.Equal(t, f.server.URL+"/app/acme/settings/varsets/varset-shared", meta.GetLink())
+}
+
+func TestUnmarshalSourceUnit_VariableSet(t *testing.T) {
+	s := &Source{}
+	want := VariableSet{ID: "varset-shared", Name: "shared-creds", Organization: "acme"}
+	raw, err := json.Marshal(want)
+	require.NoError(t, err)
+
+	got, err := s.UnmarshalSourceUnit(raw)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+
+	envelope, err := json.Marshal(unitEnvelope{ID: want.ID, Kind: "variable_set", UnitData: base64.StdEncoding.EncodeToString(raw)})
+	require.NoError(t, err)
+	got, err = s.UnmarshalSourceUnit(envelope)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+
+	idOnly, err := json.Marshal(unitEnvelope{ID: want.ID, Kind: "variable_set"})
+	require.NoError(t, err)
+	got, err = s.UnmarshalSourceUnit(idOnly)
+	require.NoError(t, err)
+	assert.Equal(t, VariableSet{ID: want.ID}, got)
+}
+
+func mapKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
 }

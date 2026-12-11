@@ -1181,6 +1181,8 @@ func (m *TerraformCloud) validate(all bool) error {
 
 	// no validation rules for AllStateVersions
 
+	// no validation rules for IncludeVariables
+
 	switch v := m.Credential.(type) {
 	case *TerraformCloud_Token:
 		if v == nil {
