@@ -19,7 +19,7 @@ summary reflects them as of December 11, 2026.
 | Dec 7, 18:51 | HCSEC-2026-64 published: investigating possible access to build, signing and distribution credentials; new releases restricted; indicators of compromise published. |
 | Dec 8, 21:49 | Update: no evidence the signing key was exfiltrated, no unauthorized release signing Dec 4–8, no evidence that published releases were compromised. Investigation continues. |
 | Dec 9, 16:13 | **HashiCorp identifies unauthorized access within the HCP Terraform environment** and suspends HCP Terraform. Self-managed products (Terraform, Vault, Consul, Nomad, Packer, Boundary) are stated to be not impacted. |
-| Dec 11 | HCP Terraform is still suspended (`app.terraform.io` unreachable); no further update yet. |
+| Dec 11 | HCP Terraform still suspended (`app.terraform.io` unreachable); HCP Waypoint is also listed as down in the same incident. No further update yet. |
 
 HashiCorp has **not** said whether customer state or variables were accessed. It has
 said it will notify customers if it determines that customer data was affected.
@@ -82,13 +82,33 @@ repository has the wrapper, shell recipes and a GitHub Actions example.
 | The same with official TruffleHog | [`tfstate-scan remote --org ORG --all-versions`](https://github.com/joebarbere/tfstate-scan#tfstate-scan-remote) |
 | Only the current state, small enough to read before running | [`recipes/hcp-api-curl.sh`](https://github.com/joebarbere/tfstate-scan/blob/main/recipes/hcp-api-curl.sh) |
 
-**Note on verification:** TruffleHog checks whether an HCP Terraform token is live by
-calling `app.terraform.io`. While that is down, every HCP Terraform token it finds is
-reported as *unverified*, even if it works. Treat those as live.
+**HCP Terraform tokens found while the service is down:** TruffleHog checks whether a
+token is live by calling `app.terraform.io`. Official TruffleHog reports every such token
+as *unverified* while that call fails, which reads as "dead" even when the token works.
+**This build** reports them with a verification error instead (`Verification issue:
+i/o timeout`, or `VerificationError` in JSON), and `--results=unknown` lists only those.
+Either way, treat them as live until you can check them.
 
 What none of these can find: sensitive variable values (the API never returns them), and
 generated passwords such as `random_password` results, which have no recognizable format.
 Those still have to be rotated by inventory, not by scanning.
+
+## If you use Vault with HCP Terraform
+
+HashiCorp says self-hosted Vault is not affected and has verified the Vault release
+binaries; it is still checking Vault plugins, so hold off on Vault and plugin upgrades.
+HCP Vault Dedicated is not listed as affected on the status page. The exposure is
+through the **connections between HCP Terraform and your Vault**, self-hosted or HCP:
+
+| Connection | What could be exposed | What to do |
+|---|---|---|
+| Vault credentials stored in HCP Terraform (`VAULT_TOKEN`, AppRole `role_id`/`secret_id`, usually as sensitive variables) | The credentials themselves. Sensitive variables can't be read back, so no scan finds them | Revoke those tokens and rotate the AppRole secret IDs, from your own records |
+| [Dynamic provider credentials](https://developer.hashicorp.com/terraform/cloud-docs/workspaces/dynamic-provider-credentials/vault-configuration): a Vault JWT auth method trusting HCP Terraform's workload identity tokens | Whatever those roles grant, to anyone able to obtain such a token | Check the Vault audit log for logins through that auth mount since December 5. HCP Terraform has been suspended since December 9, so **any login through it after that is suspicious**. Consider disabling those roles until HashiCorp reports back |
+| Secrets read from Vault by Terraform (`vault_kv_secret_v2` and `vault_generic_secret` data sources, `vault_approle_auth_backend_role_secret_id`, `vault_token`) | The secret values, in plain text, in every state version | Scan state (above), rotate what is found, and switch to the Vault provider's ephemeral resources (Terraform 1.10+) so secrets stop landing in state |
+
+Also search the Vault audit log for the indicators of compromise above. TruffleHog's
+existing Vault detectors find service tokens (`hvs.`) and batch tokens (`hvb.`) in state
+and files.
 
 ## Using this build
 
@@ -139,13 +159,14 @@ where state is stored. State downloads are capped at 512 MiB. Full details are i
 
 ## What this branch is
 
-`incident/hcsec-2026-64` is upstream `main` with these merged, plus one commit that
-disables self-update and replaces this README:
+`incident/hcsec-2026-64` is upstream `main` with these merged, plus commits that
+disable self-update and replace this README:
 
 | Branch | Upstream status |
 |---|---|
 | [`feat/terraform-cloud-source`](https://github.com/joebarbere/trufflehog/tree/feat/terraform-cloud-source) | [PR #5683](https://github.com/trufflesecurity/trufflehog/pull/5683), awaiting review |
 | [`feat/terraform-cloud-variables`](https://github.com/joebarbere/trufflehog/tree/feat/terraform-cloud-variables) | stacked on #5683, to be proposed after it |
+| [`fix/terraform-cloud-token-verification`](https://github.com/joebarbere/trufflehog/tree/fix/terraform-cloud-token-verification) | not proposed yet: HCP Terraform tokens that can't be checked are reported as unknown, not unverified |
 
 The branch is rebuilt from those branches rather than developed on directly. Once they
 are merged upstream, use an official TruffleHog release instead.
