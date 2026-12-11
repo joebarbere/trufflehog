@@ -19,10 +19,12 @@ summary reflects them as of December 11, 2026.
 | Dec 7, 18:51 | HCSEC-2026-64 published: investigating possible access to build, signing and distribution credentials; new releases restricted; indicators of compromise published. |
 | Dec 8, 21:49 | Update: no evidence the signing key was exfiltrated, no unauthorized release signing Dec 4–8, no evidence that published releases were compromised. Investigation continues. |
 | Dec 9, 16:13 | **HashiCorp identifies unauthorized access within the HCP Terraform environment** and suspends HCP Terraform. Self-managed products (Terraform, Vault, Consul, Nomad, Packer, Boundary) are stated to be not impacted. |
-| Dec 11 | HCP Terraform still suspended (`app.terraform.io` unreachable); HCP Waypoint is also listed as down in the same incident. No further update yet. |
+| Dec 11, 18:25 | Update: **"a small subset of customers have been impacted"** and HashiCorp has notified them directly. HCP Terraform stays suspended during "security hardening activities in preparation for service restoration"; no timeline given. |
 
-HashiCorp has **not** said whether customer state or variables were accessed. It has
-said it will notify customers if it determines that customer data was affected.
+HashiCorp says a small subset of customers were impacted and have been told directly. It
+has not said what data was involved: state, variables, tokens or anything else. If your
+organization hasn't been contacted, you are probably not in that subset, but the checks
+below are cheap insurance until HashiCorp says more.
 
 ### Why Terraform state matters here
 
@@ -97,7 +99,7 @@ Those still have to be rotated by inventory, not by scanning.
 
 HashiCorp says self-hosted Vault is not affected and has verified the Vault release
 binaries; it is still checking Vault plugins, so hold off on Vault and plugin upgrades.
-HCP Vault Dedicated is not listed as affected on the status page. The exposure is
+For HCP Vault Dedicated, follow the status page. The exposure is
 through the **connections between HCP Terraform and your Vault**, self-hosted or HCP:
 
 | Connection | What could be exposed | What to do |
