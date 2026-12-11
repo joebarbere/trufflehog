@@ -451,9 +451,9 @@ func main() {
 		topLevelCmd, _, _ := strings.Cut(cmd, " ")
 		updateCfg.Fetcher = updater.Fetcher(topLevelCmd, usingTUI)
 	}
-	if version.BuildVersion == "dev" {
-		updateCfg.Fetcher = nil
-	}
+	// Fork builds never self-update: the upstream updater would replace this
+	// binary with an upstream release that lacks the fork's changes.
+	updateCfg.Fetcher = nil
 
 	err := overseer.RunErr(updateCfg)
 	if err != nil {
